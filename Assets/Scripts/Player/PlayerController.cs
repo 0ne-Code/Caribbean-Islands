@@ -28,6 +28,7 @@ public class PlayerController : MonoBehaviour
     [Header("References")]
     [SerializeField] private MouseLook mouseLook;
     [SerializeField] private Camera playerCamera;
+    [SerializeField] private PlayerAnimationController anim;
 
     private const float gravity = -19.62f;
     private const int GroundBufferSize = 8;
@@ -46,7 +47,7 @@ public class PlayerController : MonoBehaviour
     private bool hasGroundedState;
 
     public bool IsGrounded => isGrounded;
-    public bool IsSprinting => playerInput.Player.Sprint.IsPressed();
+    public bool IsSprinting => anim != null ? anim.IsSprinting : playerInput.Player.Sprint.IsPressed();
     public PlayerInputActions InputActions => playerInput;
     public Camera PlayerCamera => playerCamera;
 
@@ -88,11 +89,13 @@ public class PlayerController : MonoBehaviour
 
     void HandleJump(InputAction.CallbackContext ctx)
     {
-        if (isGrounded)
-        {
-            verticalVel = jumpForce;
-            justJumped = true;
-        }
+        if (!isGrounded) return;
+        if (anim != null && !anim.CanJump) return;     // no jumping while attacking, blocking, crouching, hit...
+
+        verticalVel = jumpForce;
+        justJumped = true;
+
+        if (anim != null) anim.PlayJump();             // plays Jump, or SprintJump while sprinting
     }
 
     void Update()
@@ -137,8 +140,11 @@ public class PlayerController : MonoBehaviour
 
         float airControl = isGrounded ? 1f : 0.7f;
 
-        float inputX = moveInput.x * currentSpeed * airControl;
-        float inputY = moveInput.y * currentSpeed * airControl;
+        // 0 while attacking, blocking, crouching, standing up, getting hit or dead. The animation decides.
+        float animLock = (anim != null && anim.MoveSpeedMultiplier <= 0.001f) ? 0f : 1f;
+
+        float inputX = moveInput.x * currentSpeed * airControl * animLock;
+        float inputY = moveInput.y * currentSpeed * airControl * animLock;
 
         // Everything below works relative to the platform, then the platform's motion is added back on top.
         Vector3 platformVel = platform != null

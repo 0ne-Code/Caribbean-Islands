@@ -4,8 +4,10 @@ using UnityEngine.InputSystem;
 using UnityEngine.Serialization;
 
 /// <summary>
-/// Handles everything the cannon itself does: aiming at the screen centre and firing.
-/// It does nothing until BeginAiming() is called (by CannonInteraction).
+/// Handles everything the cannon itself does: aiming and firing.
+/// Two ways to drive it:
+///  - Player: BeginAiming(player) -> aims at the screen centre, fires on the Attack action.
+///  - AI:     BeginAimingAI() -> call AimAt(point) and TryFire() from your own code.
 /// Lives under the ship, so it is part of the ship prefab. The player is passed in when aiming starts.
 /// </summary>
 public class CannonController : MonoBehaviour
@@ -54,6 +56,7 @@ public class CannonController : MonoBehaviour
     [SerializeField] private GameObject cannonballPrefab;
     [SerializeField] private float shootDelay = 2.5f;
     [SerializeField] private float shootForce = 30f;
+    [SerializeField] private float reloadTime = 0f;     // Extra cooldown after a shot (0 = none)
     [SerializeField] private float ballLifetime = 10f;
 
     private BoatController ship;
@@ -63,9 +66,51 @@ public class CannonController : MonoBehaviour
     private InputAction attack;
     private bool isAiming;
     private bool isFiring;
+    private bool isReloading;
+    private bool isDisabled;    // Set by ShipHealth when the cannon's damage zone is destroyed
+
+    // AI aiming
+    private bool useExternalAim;
+    private Vector3 externalAimPoint;
+    private Vector3 currentAimPoint;    // Where the cannon WANTS to point (before the arc limit is applied)
 
     public bool IsAiming => isAiming;
     public bool IsFiring => isFiring;
+    public bool CanFire => isAiming && !isFiring && !isReloading && !isDisabled;
+    public bool IsDisabled => isDisabled;
+
+    /// <summary>Called when the cannon is destroyed (true) or repaired (false).</summary>
+    public void SetDisabled(bool value)
+    {
+        isDisabled = value;
+    }
+
+    /// <summary>Launch speed in m/s relative to the ship (balls are launched with VelocityChange).</summary>
+    public float ShootSpeed => shootForce;
+    public Vector3 MuzzlePosition => firePoint.position;
+
+    // --- Trajectory preview support ---
+
+    /// <summary>True while a player (not the AI) is aiming this cannon and it still works.</summary>
+    public bool IsPlayerAiming => isAiming && !useExternalAim && !isDisabled;
+
+    public Vector3 LaunchPosition => firePoint.position;
+
+    /// <summary>Velocity the ball would have if fired right now (launch speed plus the ship's own velocity).</summary>
+    public Vector3 LaunchVelocity
+    {
+        get
+        {
+            Vector3 shipVelocity = ship != null ? ship.GetPointVelocity(firePoint.position) : Vector3.zero;
+            return shipVelocity + FireDirection * shootForce;
+        }
+    }
+
+    /// <summary>The prefab's Rigidbody, so the preview can copy its gravity and drag settings.</summary>
+    public Rigidbody BallPrefabBody => cannonballPrefab != null ? cannonballPrefab.GetComponent<Rigidbody>() : null;
+
+    /// <summary>True for colliders the real ball ignores (own ship and the shooter).</summary>
+    public bool ShouldIgnore(Collider c) => IsIgnored(c.transform);
 
     private void Awake()
     {
@@ -97,6 +142,7 @@ public class CannonController : MonoBehaviour
 
     // ------------------------------------------------------------ Public API
 
+    /// <summary>Player mode: aim at screen centre, fire on Attack.</summary>
     public void BeginAiming(PlayerController shooter)
     {
         if (isAiming) return;
@@ -104,6 +150,7 @@ public class CannonController : MonoBehaviour
         user = shooter;
         playerCamera = shooter.PlayerCamera;
         isAiming = true;
+        useExternalAim = false;
 
         attack = shooter.InputActions.Player.Attack;
         attack.performed += OnFirePerformed;
@@ -113,9 +160,20 @@ public class CannonController : MonoBehaviour
         attack.Enable();
     }
 
+    /// <summary>AI mode: aim with AimAt(), fire with TryFire().</summary>
+    public void BeginAimingAI()
+    {
+        if (isAiming) return;
+
+        isAiming = true;
+        useExternalAim = true;
+        externalAimPoint = firePoint.position + (mount != null ? mount : transform).forward * 50f;
+    }
+
     public void EndAiming()
     {
         isAiming = false;
+        useExternalAim = false;
 
         if (attack != null)
         {
@@ -127,9 +185,26 @@ public class CannonController : MonoBehaviour
         playerCamera = null;
     }
 
+    /// <summary>AI mode: world point the barrel should point at.</summary>
+    public void AimAt(Vector3 worldPoint)
+    {
+        externalAimPoint = worldPoint;
+    }
+
+    /// <summary>
+    /// True when the fire direction is within tolerance (degrees) of where the cannon wants to point.
+    /// Stays false if the target is outside the firing arc, so an AI won't shoot at things it can't reach.
+    /// </summary>
+    public bool IsAligned(float toleranceDegrees)
+    {
+        Vector3 desired = currentAimPoint - firePoint.position;
+        if (desired.sqrMagnitude < 0.001f) return false;
+        return Vector3.Angle(FireDirection, desired) <= toleranceDegrees;
+    }
+
     public void TryFire()
     {
-        if (!isAiming || isFiring) return;
+        if (!CanFire) return;
         StartCoroutine(FireRoutine());
     }
 
@@ -137,10 +212,21 @@ public class CannonController : MonoBehaviour
 
     private void LateUpdate()
     {
-        if (!isAiming) return;
+        if (!isAiming || isDisabled) return;
 
-        Ray ray = playerCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-        Vector3 targetPoint = GetAimPoint(ray);
+        Vector3 targetPoint;
+        if (useExternalAim)
+        {
+            targetPoint = externalAimPoint;
+        }
+        else
+        {
+            if (playerCamera == null) return;
+            Ray ray = playerCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            targetPoint = GetAimPoint(ray);
+        }
+
+        currentAimPoint = targetPoint;
 
         Vector3 dir = targetPoint - firePoint.position;
         if (dir.sqrMagnitude < 0.001f) return;
@@ -237,6 +323,13 @@ public class CannonController : MonoBehaviour
         // Fuse sound / VFX / animation can go here.
         yield return new WaitForSeconds(shootDelay);
 
+        // Destroyed during the fuse: the shot never goes off.
+        if (isDisabled)
+        {
+            isFiring = false;
+            yield break;
+        }
+
         Vector3 launchDir = FireDirection;
         GameObject ball = Instantiate(cannonballPrefab, firePoint.position, Quaternion.LookRotation(launchDir));
 
@@ -255,6 +348,13 @@ public class CannonController : MonoBehaviour
 
         // Muzzle flash / recoil / camera shake can go here.
         isFiring = false;
+
+        if (reloadTime > 0f)
+        {
+            isReloading = true;
+            yield return new WaitForSeconds(reloadTime);
+            isReloading = false;
+        }
     }
 
     private static void IgnoreCollisions(GameObject ball, Transform root)

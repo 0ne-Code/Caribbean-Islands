@@ -50,6 +50,16 @@ public class BoatController : MonoBehaviour, IMovingPlatform
     private Vector3 velocity;
     private Vector3 angularVelocity;
 
+    //Boat health and damage handler
+    private float speedMultiplier = 1f;
+    private bool isSunk;
+    private float sinkDepth;
+    [SerializeField] private float sinkSpeed = 0.5f;
+
+    public bool IsSunk => isSunk;
+    public void SetSpeedMultiplier(float m) => speedMultiplier = Mathf.Clamp01(m);
+    public void Sink() => isSunk = true;
+
     public float Speed => speed;
     public float YawRate => yawRate;
     public bool HasDriver => driveAction != null;
@@ -81,6 +91,12 @@ public class BoatController : MonoBehaviour, IMovingPlatform
             SetInput(drive.y, drive.x);
         }
 
+        if (isSunk)
+        {
+            SetInput(0f, 0f);
+            sinkDepth = Mathf.Min(sinkDepth + sinkSpeed * Time.fixedDeltaTime, 15f);
+        }
+
         float dt = Time.fixedDeltaTime;
         UpdateSpeedAndHeading(dt);
 
@@ -94,7 +110,7 @@ public class BoatController : MonoBehaviour, IMovingPlatform
 
         SampleWaves(position, forward, right, out float waterHeight, out float pitch, out float roll);
 
-        position.y = Mathf.Lerp(body.position.y, waterHeight + floatOffset, heightSmoothing * dt);
+        position.y = Mathf.Lerp(body.position.y, waterHeight + floatOffset - sinkDepth, heightSmoothing * dt);
 
         // Smooth only the tilt. Heading is applied directly so the hull always faces the way it sails.
         float tilt = tiltSmoothing * dt;
@@ -137,7 +153,7 @@ public class BoatController : MonoBehaviour, IMovingPlatform
 
     private void UpdateSpeedAndHeading(float dt)
     {
-        float targetSpeed = throttleInput * maxSpeed;
+        float targetSpeed = throttleInput * maxSpeed * speedMultiplier;
         if (throttleInput < 0f) targetSpeed *= reverseFactor;
 
         float rate = Mathf.Approximately(throttleInput, 0f) ? deceleration : acceleration;

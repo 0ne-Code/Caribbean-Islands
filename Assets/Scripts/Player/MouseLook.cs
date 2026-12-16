@@ -19,6 +19,9 @@ public class MouseLook : MonoBehaviour
     /// <summary>World yaw the player is looking along; PlayerController uses it as the walking direction.</summary>
     public float CurrentYaw => currentYaw;
 
+    /// <summary>Horizontal mouse movement this frame, in degrees (before smoothing).</summary>
+    public float MouseYawDelta { get; private set; }
+
     void Awake()
     {
         playerInput = new PlayerInputActions();
@@ -43,6 +46,8 @@ public class MouseLook : MonoBehaviour
 
         float mouseX = lookInput.x * mouseSens;
         float mouseY = lookInput.y * mouseSens;
+
+        MouseYawDelta = mouseX;
 
         targetYaw += mouseX;
         currentYaw = Mathf.Lerp(currentYaw, targetYaw, transitionSpeed * Time.deltaTime);
