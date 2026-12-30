@@ -1,7 +1,8 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using Unity.Netcode;
 
-public class PlayerController : MonoBehaviour
+public class PlayerController : NetworkBehaviour
 {
     [Header("Movement")]
     [SerializeField] private float moveSpeed = 3f;
@@ -36,7 +37,11 @@ public class PlayerController : MonoBehaviour
     private readonly Collider[] groundHits = new Collider[GroundBufferSize];
 
     private Rigidbody rb;
+
+    // One input instance per player. Only the owner ever enables it, so on every other copy
+    // all actions read as "nothing pressed".
     private PlayerInputActions playerInput;
+    private bool inputActive;
 
     private IMovingPlatform platform;
     private Vector3 appliedPlatformVelocity;
@@ -47,8 +52,11 @@ public class PlayerController : MonoBehaviour
     private bool hasGroundedState;
 
     public bool IsGrounded => isGrounded;
-    public bool IsSprinting => anim != null ? anim.IsSprinting : playerInput.Player.Sprint.IsPressed();
-    public PlayerInputActions InputActions => playerInput;
+    public bool IsSprinting => anim != null ? anim.IsSprinting : InputActions.Player.Sprint.IsPressed();
+
+    /// <summary>The player's single input instance. Safe to access from any script, at any time.</summary>
+    public PlayerInputActions InputActions => playerInput ??= new PlayerInputActions();
+
     public Camera PlayerCamera => playerCamera;
 
     /// <summary>Horizontal speed relative to whatever the player stands on (ignores the ship's own movement).</summary>
@@ -64,7 +72,6 @@ public class PlayerController : MonoBehaviour
 
     void Awake()
     {
-        playerInput = new PlayerInputActions();
         rb = GetComponent<Rigidbody>();
 
         rb.useGravity = false;
@@ -75,17 +82,66 @@ public class PlayerController : MonoBehaviour
         currentSpeed = moveSpeed;
     }
 
+    // ------------------------------------------------------------ Networking / input lifetime
+
+    public override void OnNetworkSpawn()
+    {
+        // Only the local player sees through their camera and hears through their listener.
+        if (playerCamera != null)
+        {
+            playerCamera.enabled = IsOwner;
+
+            AudioListener listener = playerCamera.GetComponent<AudioListener>();
+            if (listener != null) listener.enabled = IsOwner;
+        }
+
+        if (IsOwner) EnableInput();
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        DisableInput();
+    }
+
+    public override void OnDestroy()
+    {
+        base.OnDestroy();
+        playerInput?.Dispose();
+    }
+
+    // Other scripts (helm, cannon) switch walking controls off by disabling this component.
     void OnEnable()
     {
-        playerInput.Player.Enable();
-        playerInput.Player.Jump.performed += HandleJump;
+        if (IsSpawned && IsOwner) EnableInput();
     }
 
     void OnDisable()
     {
-        playerInput.Player.Jump.performed -= HandleJump;
-        playerInput.Player.Disable();
+        if (IsSpawned && IsOwner) DisableInput();
     }
+
+    void EnableInput()
+    {
+        if (inputActive) return;
+        inputActive = true;
+
+        InputActions.Player.Enable();
+        InputActions.Player.Jump.performed += HandleJump;
+    }
+
+    void DisableInput()
+    {
+        if (!inputActive) return;
+        inputActive = false;
+
+        InputActions.Player.Jump.performed -= HandleJump;
+        InputActions.Player.Disable();
+
+        // Walking is off (helm / cannon), but the player can still look around.
+        InputActions.Player.Look.Enable();
+    }
+
+    // ------------------------------------------------------------ Gameplay
 
     void HandleJump(InputAction.CallbackContext ctx)
     {
@@ -100,6 +156,8 @@ public class PlayerController : MonoBehaviour
 
     void Update()
     {
+        if (!IsOwner) return;
+
         // Rotate the view with the ship so turning the ship feels like turning with it.
         if (inheritPlatformYaw && platform != null)
             mouseLook.AddYaw(platform.YawRate * Time.deltaTime);
@@ -107,6 +165,8 @@ public class PlayerController : MonoBehaviour
 
     void FixedUpdate()
     {
+        if (!IsOwner) return;
+
         bool wasGrounded = isGrounded;
 
         CheckGrounded();
@@ -124,7 +184,7 @@ public class PlayerController : MonoBehaviour
 
     void HandleMovement()
     {
-        Vector2 moveInput = playerInput.Player.Move.ReadValue<Vector2>();
+        Vector2 moveInput = InputActions.Player.Move.ReadValue<Vector2>();
 
         bool sprinting = IsSprinting;
 

@@ -1,10 +1,11 @@
+using Unity.Netcode;
 using UnityEngine;
 
 /// <summary>
 /// First-person look. Put on the camera (a child of the player).
-/// This is the only camera-rotation script: the old CameraFollow chase camera is no longer used.
+/// Yaw is a WORLD yaw, so it always matches the walking direction used by PlayerController.
 /// </summary>
-public class MouseLook : MonoBehaviour
+public class MouseLook : NetworkBehaviour
 {
     [SerializeField] private float mouseSens = 0.1f;
     [SerializeField] private float transitionSpeed = 20f;
@@ -13,36 +14,42 @@ public class MouseLook : MonoBehaviour
     private float targetYaw;
     private float currentPitch;
     private float targetPitch;
+    private int skipFrames = 3;   // ignore the mouse jump when a window gets focus
 
-    private PlayerInputActions playerInput;
+    private PlayerController player;
 
-    /// <summary>World yaw the player is looking along; PlayerController uses it as the walking direction.</summary>
     public float CurrentYaw => currentYaw;
-
-    /// <summary>Horizontal mouse movement this frame, in degrees (before smoothing).</summary>
     public float MouseYawDelta { get; private set; }
 
     void Awake()
     {
-        playerInput = new PlayerInputActions();
+        player = GetComponentInParent<PlayerController>();
+    }
+
+    public override void OnNetworkSpawn()
+    {
+        if (!IsOwner)
+        {
+            enabled = false;
+            return;
+        }
+
+        // Start looking the way the player was spawned facing.
+        currentYaw = targetYaw = player.transform.eulerAngles.y;
+        currentPitch = targetPitch = 0f;
+
+        player.InputActions.Player.Look.Enable();
 
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
     }
 
-    void OnEnable()
-    {
-        playerInput.Player.Enable();
-    }
-
-    void OnDisable()
-    {
-        playerInput.Player.Disable();
-    }
-
     void Update()
     {
-        Vector2 lookInput = playerInput.Player.Look.ReadValue<Vector2>();
+        Vector2 lookInput = player.InputActions.Player.Look.ReadValue<Vector2>();
+
+        if (skipFrames > 0) { skipFrames--; lookInput = Vector2.zero; }
+        lookInput = Vector2.ClampMagnitude(lookInput, 300f);
 
         float mouseX = lookInput.x * mouseSens;
         float mouseY = lookInput.y * mouseSens;
@@ -59,10 +66,10 @@ public class MouseLook : MonoBehaviour
 
     void LateUpdate()
     {
-        transform.localRotation = Quaternion.Euler(currentPitch, currentYaw, 0f);
+        // World rotation, not local, so the body's own rotation can't offset the view.
+        transform.rotation = Quaternion.Euler(currentPitch, currentYaw, 0f);
     }
 
-    /// <summary>Turns the view by an amount without disturbing the smoothing (used when standing on a turning ship).</summary>
     public void AddYaw(float degrees)
     {
         targetYaw += degrees;

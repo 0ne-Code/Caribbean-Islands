@@ -73,7 +73,8 @@ public class PlayerFaceCamera : MonoBehaviour
         else if (anim.BodyFollowsCamera)
         {
             accumulatedMouseYaw = 0f;
-            speed = followSpeed;
+            transform.rotation = Quaternion.Euler(0f, targetYaw, 0f);   // no lag while moving or fighting
+            return;
         }
         else
         {

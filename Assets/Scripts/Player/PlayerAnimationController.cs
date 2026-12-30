@@ -1,4 +1,5 @@
 using System;
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -7,14 +8,17 @@ using UnityEngine.InputSystem;
 /// hit reactions and death.
 /// Put this on the SAME GameObject as the Animator (Animation Events can only find scripts there).
 ///
+/// Multiplayer: only the owner runs the logic below and reads input. A NetworkAnimator (Owner authority)
+/// on the same GameObject copies the animator parameters and triggers to the other players' copies.
+///
 /// It does NOT move the player. Your PlayerController does that and should:
 ///   - multiply its speed by MoveSpeedMultiplier
 ///   - only jump when CanJump is true, then call PlayJump()
 /// </summary>
 [RequireComponent(typeof(Animator))]
-public class PlayerAnimationController : MonoBehaviour
+public class PlayerAnimationController : NetworkBehaviour
 {
-    [Header("Input (drag actions from your Input Actions asset)")]
+    [Header("Input (filled in at runtime for the owner from the player's shared input)")]
     [Tooltip("Vector2: WASD / left stick.")]
     [SerializeField] private InputActionReference moveAction;
     [Tooltip("Button: left click.")]
@@ -80,6 +84,7 @@ public class PlayerAnimationController : MonoBehaviour
     private static readonly int TurnRHash = Animator.StringToHash("TurnR");
 
     private Animator animator;
+    private PlayerController player;
     private bool isCrouching;
     private bool isSprinting;
     private bool mustReleaseCrouch;     // hold-to-crouch: after being forced up, release the key first
@@ -92,6 +97,15 @@ public class PlayerAnimationController : MonoBehaviour
     // ------------------------------------------------------------ Public state
 
     public bool IsAttacking => InState(AttackState);
+    /// <summary>0 to 1 progress through the Attack animation, or -1 when not in it. Used to time the hit window without animation events.</summary>
+    public float AttackNormalizedTime
+    {
+        get
+        {
+            AnimatorStateInfo info = animator.GetCurrentAnimatorStateInfo(0);
+            return info.IsName(AttackState) ? info.normalizedTime : -1f;
+        }
+    }
     public bool IsBlocking => animator.GetBool(IsBlockingHash);
     public bool IsCrouching => isCrouching;
     public bool IsSprinting => isSprinting;
@@ -105,10 +119,11 @@ public class PlayerAnimationController : MonoBehaviour
     public bool BodyFollowsCamera => hasMoveInput || IsAttacking || IsBlocking || IsJumping;
 
     /// <summary>PlayerFaceCamera: true when a turn-in-place animation may start.</summary>
-    public bool CanTurn =>
-        !isDead && !IsStaggered && !IsAttacking && !IsBlocking && !isCrouching &&
-        !IsCrouchAnimating && !IsJumping && !isSprinting && !IsInspecting && !IsTurning && !hasMoveInput;
+    //public bool CanTurn =>
+    //    !isDead && !IsStaggered && !IsAttacking && !IsBlocking && !isCrouching &&
+    //    !IsCrouchAnimating && !IsJumping && !isSprinting && !IsInspecting && !IsTurning && !hasMoveInput;
 
+    public bool CanTurn => false;
     private bool CanInspect =>
         !isDead && !IsStaggered && !IsAttacking && !IsBlocking && !isCrouching &&
         !IsCrouchAnimating && !IsJumping && !isSprinting && !IsInspecting && !IsTurning;
@@ -139,11 +154,12 @@ public class PlayerAnimationController : MonoBehaviour
     public event Action HitWindowOpened;
     public event Action HitWindowClosed;
 
-    // ------------------------------------------------------------ Unity
+    // ------------------------------------------------------------ Unity / Netcode
 
     private void Awake()
     {
         animator = GetComponent<Animator>();
+        player = GetComponentInParent<PlayerController>();
         if (playerHealth == null) playerHealth = GetComponentInParent<PlayerHealth>();
 
         // Subscribed in Awake / unsubscribed in OnDestroy so it keeps working even if
@@ -156,32 +172,37 @@ public class PlayerAnimationController : MonoBehaviour
         }
     }
 
-    private void OnDestroy()
+    public override void OnNetworkSpawn()
     {
-        if (playerHealth == null) return;
-        playerHealth.Damaged -= OnDamaged;
-        playerHealth.Died -= OnDied;
-        playerHealth.Respawned -= Revive;
+        if (!IsOwner) return;
+
+        // Point every action at the owner's single shared input instance.
+        // Remote players never read input; they only play what NetworkAnimator sends them.
+        var p = player.InputActions.Player;
+        moveAction = InputActionReference.Create(p.Move);
+        attackAction = InputActionReference.Create(p.Attack);
+        blockAction = InputActionReference.Create(p.Block);
+        sprintAction = InputActionReference.Create(p.Sprint);
+        crouchAction = InputActionReference.Create(p.Crouch);
+        inspectAction = InputActionReference.Create(p.Inspect);
     }
 
-    private void OnEnable()
+    public override void OnDestroy()
     {
-        // Harmless if something else already enabled them.
-        EnableAction(moveAction);
-        EnableAction(attackAction);
-        EnableAction(blockAction);
-        EnableAction(sprintAction);
-        EnableAction(crouchAction);
-        EnableAction(inspectAction);
-    }
+        if (playerHealth != null)
+        {
+            playerHealth.Damaged -= OnDamaged;
+            playerHealth.Died -= OnDied;
+            playerHealth.Respawned -= Revive;
+        }
 
-    private static void EnableAction(InputActionReference reference)
-    {
-        if (reference != null) reference.action.Enable();
+        base.OnDestroy();
     }
 
     private void Update()
     {
+        if (!IsOwner) return;
+
         if (debugKeys) HandleDebugKeys();
         if (isDead) return;
 
